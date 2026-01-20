@@ -1,0 +1,554 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/**
+ * =========================
+ * Core Users / Global RBAC
+ * =========================
+ */
+
+enum UserTypeEnum {
+  ADMIN
+  EMPLOYEE
+  CLIENT
+}
+
+model User {
+  id       Int          @id @default(autoincrement())
+  name     String
+  email    String       @unique
+  phone    String?
+  password String
+  type     UserTypeEnum @default(EMPLOYEE)
+  isActive Boolean      @default(true)
+
+  // Internal (platform) staff relations
+  employee Employee?
+
+  // Client profile (when type = CLIENT)
+  client Client?
+
+  // Client-side memberships (organization workspaces)
+  orgMemberships OrganizationMember[]
+
+  appLogs AppLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([type])
+  @@index([isActive])
+}
+
+/**
+ * =========================
+ * Client Model
+ * =========================
+ */
+ 
+model Client {
+  id       Int      @id @default(autoincrement())
+  userId   Int      @unique
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Organizations owned by this client
+  organizations Organization[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model Employee {
+  id     Int  @id @default(autoincrement())
+  userId Int  @unique
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  roleId Int
+  role   Role @relation(fields: [roleId], references: [id])
+
+  rankId Int?
+  rank   Rank? @relation(fields: [rankId], references: [id])
+
+  skills          EmployeeSkill[]
+  payroll         Payroll[]
+  ledTeams        Team[]          @relation("TeamLead")
+  teamMemberships TeamMember[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([roleId])
+}
+
+model Role {
+  id         Int          @id @default(autoincrement())
+  name       String       @unique
+  employees  Employee[]
+  permission Permission[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/**
+ * Presence = ALLOW (no row = DENY) for global permissions
+ */
+model Permission {
+  id       Int    @id @default(autoincrement())
+  roleId   Int
+  resource String
+  action   String
+
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([roleId, resource, action])
+  @@index([roleId, resource, action])
+}
+
+/**
+ * =========================
+ * Skills / Ranks
+ * =========================
+ */
+
+model Skill {
+  id        Int             @id @default(autoincrement())
+  name      String          @unique
+  employees EmployeeSkill[]
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+}
+
+model Proficiency {
+  id        Int             @id @default(autoincrement())
+  name      String          @unique
+  level     Int             @default(0)
+  skills    EmployeeSkill[]
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+}
+
+model Rank {
+  id        Int        @id @default(autoincrement())
+  name      String     @unique
+  level     Int        @default(0)
+  employees Employee[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+}
+
+model EmployeeSkill {
+  employeeId    Int
+  skillId       Int
+  proficiencyId Int
+
+  employee    Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  skill       Skill       @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  proficiency Proficiency @relation(fields: [proficiencyId], references: [id])
+
+  @@id([employeeId, skillId])
+}
+
+/**
+ * =========================
+ * Payroll
+ * =========================
+ */
+
+model PayrollType {
+  id          Int       @id @default(autoincrement())
+  type        String    @unique
+  description String?
+  payrolls    Payroll[]
+}
+
+model PayrollStatus {
+  id        Int       @id @default(autoincrement())
+  slug      String    @unique
+  label     String
+  sortOrder Int       @default(0)
+  payrolls  Payroll[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Payroll {
+  id            Int @id @default(autoincrement())
+  employeeId    Int
+  payrollTypeId Int
+  statusId      Int @default(1)
+
+  grossAmount Decimal   @db.Decimal(12, 2)
+  currency    String    @default("PKR")
+  dueDate     DateTime?
+
+  employee    Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  payrollType PayrollType   @relation(fields: [payrollTypeId], references: [id], onDelete: Restrict)
+  status      PayrollStatus @relation(fields: [statusId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([employeeId])
+  @@index([statusId])
+  @@index([dueDate])
+}
+
+/**
+ * =========================
+ * Organizations (tenant) + Org RBAC
+ * =========================
+ * Each organization is a workspace owned by a client
+ * Organization contains all business data like forms, packages, etc.
+ * Organization members can be invited with specific permissions
+ */
+
+model Organization {
+  id         Int     @id @default(autoincrement())
+  name       String
+  slug       String  @unique
+  welcomeMsg Boolean @default(false)
+
+  // Client ownership (required)
+  clientId Int
+  client   Client @relation(fields: [clientId], references: [id], onDelete: Restrict)
+
+  // Organization status
+  isActive         Boolean   @default(true)
+  suspendedAt      DateTime?
+  suspensionReason String?
+
+  // Memberships & Org RBAC
+  members OrganizationMember[]
+  roles   OrganizationRole[]
+
+  // Org-scoped business data
+  packageAssignments PackageAssignment[]
+  answers            Answer[]
+  formAssignments    FormAssignment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([clientId])
+  @@index([isActive])
+  @@index([slug])
+}
+
+model OrganizationMember {
+  organizationId Int
+  userId         Int
+  roleId         Int
+  isOwner        Boolean   @default(false)
+  invitedAt      DateTime  @default(now())
+  acceptedAt     DateTime?
+  disabledAt     DateTime?
+  invitedBy      Int?
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role         OrganizationRole @relation(fields: [roleId], references: [id], onDelete: Restrict)
+
+  @@id([organizationId, userId])
+  @@index([userId])
+  @@index([roleId])
+  @@index([isOwner])
+}
+
+model OrganizationRole {
+  id             Int     @id @default(autoincrement())
+  organizationId Int?
+  slug           String
+  label          String
+  isSystemRole   Boolean @default(false)
+
+  organization Organization?                @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  permissions  OrganizationRolePermission[]
+  members      OrganizationMember[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([organizationId, slug])
+  @@index([organizationId])
+  @@index([isSystemRole])
+}
+
+/**
+ * Presence = ALLOW (no row = DENY) for org permissions
+ */
+model OrganizationRolePermission {
+  id       Int    @id @default(autoincrement())
+  roleId   Int
+  resource String
+  action   String
+
+  role OrganizationRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([roleId, resource, action])
+  @@index([roleId, resource, action])
+}
+
+/**
+ * =========================
+ * App Logs
+ * =========================
+ */
+
+model AppLog {
+  id        BigInt   @id @default(autoincrement())
+  createdAt DateTime @default(now())
+
+  actorUserId Int?
+  actor       User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  action    String
+  success   Boolean @default(true)
+  message   String?
+  ip        String?
+  userAgent String?
+  source    String?
+  requestId String?
+  entity    String?
+  entityId  String?
+
+  @@index([createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([entity, entityId])
+  @@index([action, createdAt])
+}
+
+/**
+ * =========================
+ * Packages & Add-Ons (org-scoped assignments)
+ * =========================
+ */
+
+model PackageStatus {
+  id        Int     @id @default(autoincrement())
+  slug      String  @unique
+  label     String
+  sortOrder Int     @default(0)
+  isActive  Boolean @default(true)
+
+  assignments PackageAssignment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
+}
+
+model PackageCategory {
+  id       Int       @id @default(autoincrement())
+  name     String    @unique
+  packages Package[]
+}
+
+model Package {
+  id             Int             @id @default(autoincrement())
+  name           String
+  categoryId     Int
+  category       PackageCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  expectedAmount Decimal         @db.Decimal(12, 2)
+
+  assignments PackageAssignment[]
+}
+
+model PackageAssignment {
+  id             Int     @id @default(autoincrement())
+  organizationId Int
+  packageId      Int
+  amountPaid     Decimal @default(0) @db.Decimal(12, 2)
+  expectedAmount Decimal @db.Decimal(12, 2)
+
+  statusId Int?
+  status   PackageStatus? @relation(fields: [statusId], references: [id], onDelete: Restrict)
+
+  hosting      Boolean   @default(false)
+  domain       String?
+  hostingStart DateTime?
+  hostingEnd   DateTime?
+
+  createdAt DateTime @default(now())
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  package      Package           @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  addOns       AddOnAssignment[]
+
+  @@index([organizationId])
+  @@index([packageId])
+  @@index([statusId])
+}
+
+model AddOn {
+  id          Int               @id @default(autoincrement())
+  name        String            @unique
+  price       Decimal           @db.Decimal(12, 2)
+  assignments AddOnAssignment[]
+}
+
+model AddOnAssignment {
+  id                  Int     @id @default(autoincrement())
+  addonId             Int
+  packageAssignmentId Int
+  amountPaid          Decimal @default(0) @db.Decimal(12, 2)
+
+  addon             AddOn             @relation(fields: [addonId], references: [id], onDelete: Restrict)
+  packageAssignment PackageAssignment @relation(fields: [packageAssignmentId], references: [id], onDelete: Cascade)
+
+  @@index([addonId])
+  @@index([packageAssignmentId])
+}
+
+/**
+ * =========================
+ * Forms (Org-scoped)
+ * =========================
+ */
+
+model ResponseType {
+  id        Int        @id @default(autoincrement())
+  slug      String     @unique
+  label     String
+  questions Question[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model OptionType {
+  id      Int      @id @default(autoincrement())
+  slug    String   @unique
+  label   String
+  options Option[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Form {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  isGlobal  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  questionTypes QuestionType[]
+  assignments   FormAssignment[]
+}
+
+model FormAssignment {
+  id             Int          @id @default(autoincrement())
+  formId         Int
+  organizationId Int
+  form           Form         @relation(fields: [formId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@unique([formId, organizationId])
+  @@index([organizationId])
+  @@index([formId])
+}
+
+model QuestionType {
+  id        Int        @id @default(autoincrement())
+  name      String
+  formId    Int
+  form      Form       @relation(fields: [formId], references: [id], onDelete: Cascade)
+  questions Question[]
+
+  @@index([formId])
+}
+
+model Question {
+  id                   Int     @id @default(autoincrement())
+  name                 String  @db.Text
+  allowMultipleOptions Boolean @default(false)
+  responseTypeId       Int     @default(1)
+
+  questionTypeId Int
+  questionType   QuestionType @relation(fields: [questionTypeId], references: [id], onDelete: Cascade)
+  responseType   ResponseType @relation(fields: [responseTypeId], references: [id], onDelete: Restrict)
+
+  options Option[]
+  answers Answer[]
+
+  @@index([questionTypeId])
+  @@index([responseTypeId])
+}
+
+model Option {
+  id           Int    @id @default(autoincrement())
+  text         String
+  optionTypeId Int    @default(1)
+
+  questionId Int
+  question   Question   @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  optionType OptionType @relation(fields: [optionTypeId], references: [id], onDelete: Restrict)
+
+  @@index([questionId])
+  @@index([optionTypeId])
+}
+
+model Answer {
+  id             Int  @id @default(autoincrement())
+  organizationId Int
+  questionId     Int
+  value          Json
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  question     Question     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, questionId])
+  @@index([organizationId])
+  @@index([questionId])
+}
+
+/**
+ * =========================
+ * Teams
+ * =========================
+ */
+model Team {
+  id         Int       @id @default(autoincrement())
+  name       String    @unique
+  teamLeadId Int?
+  teamLead   Employee? @relation("TeamLead", fields: [teamLeadId], references: [id], onDelete: SetNull)
+
+  members TeamMember[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([teamLeadId])
+}
+
+model TeamMember {
+  teamId     Int
+  employeeId Int
+
+  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, employeeId])
+  @@index([employeeId])
+}
